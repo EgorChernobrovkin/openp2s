@@ -20,6 +20,7 @@
  */
 
 import {
+  InteractionRequiredAuthError,
   LogLevel,
   PublicClientApplication,
   type AccountInfo,
@@ -28,7 +29,7 @@ import {
   type ICachePlugin,
   type TokenCacheContext,
 } from '@azure/msal-node';
-import { AuthError, describeError } from '../errors.ts';
+import { AuthError, describeError, SignInRequiredError } from '../errors.ts';
 import { GRAPH_SCOPE, groupCredential, isProfileTenant } from './groupToken.ts';
 import type { EntraAuthConfig } from '../profile/types.ts';
 import {
@@ -150,6 +151,15 @@ export interface EntraAuthenticatorOptions {
   readonly flow?: InteractiveFlow;
   /** Opens a URL in the user's browser. Required by the 'browser' flow. */
   readonly openBrowser?: (url: string) => Promise<void>;
+  /**
+   * Never start a sign-in: a cached session renews silently, or this fails.
+   *
+   * For a service, where a browser or a device code would wait for a person
+   * who is not there. Why the silent attempt failed decides the error: a
+   * SignInRequiredError when only a person can help, an AuthError when trying
+   * again later may work.
+   */
+  readonly nonInteractive?: boolean;
   /** Diagnostics sink. Receives redacted strings only. */
   readonly onDebug?: (message: string) => void;
   /**
@@ -233,6 +243,48 @@ export function explainAuthFailure(error: unknown, flow?: InteractiveFlow): stri
       : 'Sign-in timed out before it completed. Run connect again.';
   }
   return undefined;
+}
+
+/**
+ * MSAL error codes no silent retry can get past.
+ *
+ * `invalid_grant` is here although MSAL does not count it as needing
+ * interaction: Entra answers a revoked or expired refresh token with it, and
+ * describes the reason only in prose.
+ */
+const SIGN_IN_REQUIRED_CODES: ReadonlySet<string> = new Set([
+  'interaction_required',
+  'login_required',
+  'consent_required',
+  'invalid_grant',
+  'no_tokens_found',
+  'refresh_token_expired',
+  'bad_token',
+  'ui_not_allowed',
+  'interrupted_user',
+]);
+
+/**
+ * Whether an MSAL failure needs a person rather than another attempt.
+ *
+ * By name and code as well as by class: the executable is a bundle, and a
+ * second copy of MSAL's error classes would fail an instanceof check while
+ * still raising the same error.
+ */
+export function requiresSignIn(error: unknown): boolean {
+  if (error instanceof InteractionRequiredAuthError) return true;
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'InteractionRequiredAuthError') return true;
+  const code = (error as { errorCode?: unknown }).errorCode;
+  return typeof code === 'string' && SIGN_IN_REQUIRED_CODES.has(code);
+}
+
+/** Why a silent acquisition produced no token. */
+interface SilentMiss {
+  /** True when every way of renewing silently needs a person. */
+  readonly signInRequired: boolean;
+  /** The last failure, or undefined when there was no account to try. */
+  readonly failure: unknown;
 }
 
 /**
@@ -352,7 +404,11 @@ export class EntraAuthenticator implements TokenSource {
 
     if (!forceInteractive) {
       const silent = await this.trySilent();
-      if (silent) return silent;
+      if (!('signInRequired' in silent)) return silent;
+      if (this.options.nonInteractive) throw this.unattendedFailure(silent);
+    }
+    if (this.options.nonInteractive) {
+      throw this.signInRequired('a fresh sign-in was asked for, but signing in is disabled');
     }
 
     // One flow, chosen up front. Falling back to device code when the browser
@@ -389,7 +445,13 @@ export class EntraAuthenticator implements TokenSource {
     try {
       result = await this.getClient().acquireTokenSilent({ account, scopes: this.scopes });
     } catch (error) {
-      throw new AuthError('the Entra session can no longer be renewed without signing in', {
+      if (requiresSignIn(error)) {
+        throw this.signInRequired(
+          'the Entra session can no longer be renewed without signing in',
+          error,
+        );
+      }
+      throw new AuthError(`could not renew the Entra session: ${describeError(error)}`, {
         cause: error,
       });
     }
@@ -459,19 +521,26 @@ export class EntraAuthenticator implements TokenSource {
   /**
    * Attempt silent acquisition.
    *
-   * Returns undefined when the VPN token cannot be acquired. A stale cache,
-   * a revoked session and a Conditional Access policy change all look the
-   * same from here, and all have the same remedy: sign in again.
+   * A stale cache, a revoked session and a Conditional Access policy change
+   * all look the same to an interactive caller, and all have the same remedy:
+   * sign in again. An unattended one also needs to know whether a person is
+   * the remedy at all, so a miss says why.
    * A group-token failure does not count: by then the identity is chosen.
    */
-  private async trySilent(): Promise<AuthOutcome | undefined> {
+  private async trySilent(): Promise<AuthOutcome | SilentMiss> {
     let accounts: AccountInfo[];
     try {
-      accounts = await this.listAccounts();
-    } catch {
-      return undefined;
+      // Not listAccounts(), which answers "none" for a cache it cannot read:
+      // that would send an unattended caller for a person to fix a fault that
+      // may clear on its own.
+      accounts = await this.getClient().getTokenCache().getAllAccounts();
+    } catch (error) {
+      this.options.onDebug?.(`could not read the token cache: ${describeError(error)}`);
+      return { signInRequired: false, failure: error };
     }
 
+    let signInRequired = true;
+    let failure: unknown;
     for (const account of accounts) {
       let result: AuthenticationResult | null;
       try {
@@ -481,13 +550,49 @@ export class EntraAuthenticator implements TokenSource {
         });
       } catch (error) {
         this.options.onDebug?.(`silent acquisition failed: ${describeError(error)}`);
+        // One account that might renew later is reason enough to try later.
+        signInRequired &&= requiresSignIn(error);
+        failure = error;
         continue;
       }
       // Whatever happens with Graph, this account is now the identity. Trying
       // another account or signing in again could change who connects.
       if (result?.accessToken) return this.toOutcome(result, true);
+      signInRequired = false;
+      failure = new Error('Entra returned no access token');
     }
-    return undefined;
+    return { signInRequired, failure };
+  }
+
+  /** The error for a silent miss when no sign-in may be started. */
+  private unattendedFailure(miss: SilentMiss): AuthError {
+    if (miss.signInRequired) {
+      return miss.failure === undefined
+        ? this.signInRequired('there is no cached Entra session for this profile')
+        : this.signInRequired(
+            `the cached Entra session can no longer be renewed without signing in: ${describeError(miss.failure)}`,
+            miss.failure,
+          );
+    }
+    return new AuthError(
+      `could not renew the cached Entra session: ${describeError(miss.failure)}`,
+      {
+        cause: miss.failure,
+        hint: 'Entra or the network may be unavailable; trying again later can succeed.',
+      },
+    );
+  }
+
+  private signInRequired(message: string, cause?: unknown): SignInRequiredError {
+    // The command that writes the cache this flow reads, run by whoever owns it.
+    const login =
+      this.flow === 'browser'
+        ? 'openp2s auth login <profile> --no-browser'
+        : 'openp2s auth login <profile> --auth device-code';
+    return new SignInRequiredError(message, {
+      ...(cause !== undefined ? { cause } : {}),
+      hint: `Sign in as the user this runs as, then start it again:\n  ${login}`,
+    });
   }
 
   /**

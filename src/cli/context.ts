@@ -7,12 +7,13 @@
  */
 
 import { readFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FileTokenCacheStore } from '../auth/cache/fileStore.ts';
 import type { TokenCacheStore } from '../auth/cache/store.ts';
 import { SystemdCredsTokenCacheStore } from '../auth/cache/systemdCredsStore.ts';
-import { openInBrowser } from '../auth/browser.ts';
+import { openInBrowser, remoteSignIn } from '../auth/browser.ts';
 import type { InteractiveFlow } from '../auth/entra.ts';
 import { EntraAuthenticator } from '../auth/entra.ts';
 import { OpenP2SError, ProfileError } from '../errors.ts';
@@ -116,6 +117,13 @@ export interface AuthOverrides {
   readonly flow?: InteractiveFlow;
   readonly clientId?: string | undefined;
   readonly scope?: string | undefined;
+  /** Renew silently or fail; never start a sign-in. */
+  readonly nonInteractive?: boolean | undefined;
+  /**
+   * Print the browser sign-in URL instead of opening it, for a browser on
+   * another machine whose reply reaches this one through an SSH tunnel.
+   */
+  readonly noBrowser?: boolean | undefined;
 }
 
 /**
@@ -148,15 +156,24 @@ export function createAuthenticator(
     auth: resolveAuthIdentity(profile, overrides),
     store: createCacheStore(context),
     ...(overrides.flow ? { flow: overrides.flow } : {}),
+    ...(overrides.nonInteractive ? { nonInteractive: true } : {}),
     onDeviceCode: (prompt) => context.ui.deviceCode(prompt.verificationUri, prompt.userCode),
     onDebug: (message) => context.ui.debug(message),
-    // Open first, announce second: openInBrowser() throws when nothing here
-    // can open a URL, and "continue in your browser" would be a lie.
-    openBrowser: async (url) => {
-      await openInBrowser(url);
-      context.ui.browserPrompt();
-    },
+    openBrowser: overrides.noBrowser
+      ? (url) => Promise.resolve().then(() => printSignInUrl(context.ui, url))
+      : // Open first, announce second: openInBrowser() throws when nothing
+        // here can open a URL, and "continue in your browser" would be a lie.
+        async (url) => {
+          await openInBrowser(url);
+          context.ui.browserPrompt();
+        },
   });
+}
+
+/** The --no-browser opener: validate, then hand the URL to a person. */
+export function printSignInUrl(ui: Ui, url: string, host: string = hostname()): void {
+  const signIn = remoteSignIn(url);
+  ui.remoteBrowserPrompt(signIn.url, signIn.port, host);
 }
 
 /** Read and parse a profile, with a readable error when the file is missing. */

@@ -152,6 +152,31 @@ export class Ui {
   }
 
   /**
+   * The browser sign-in prompt for a browser on another machine.
+   *
+   * Unlike browserPrompt(), this prints the URL: it is the whole point. Not
+   * passed through redact(), whose rules catch long opaque runs: one matching a
+   * query parameter would leave a URL that cannot be opened. It holds nothing
+   * that redeems a code; the PKCE verifier stays in this process.
+   *
+   * The tunnel comes first: the browser must be able to reach the reply port
+   * by the time the sign-in finishes.
+   */
+  remoteBrowserPrompt(url: string, port: number, host: string): void {
+    const nl = ttyNl(process.stderr);
+    const out = (text: string): void => {
+      process.stderr.write(text);
+    };
+    out(nl);
+    out(`${style.bold}Sign in from a browser on another machine.${style.reset}${nl}${nl}`);
+    out(`1. Forward the reply port, on the machine with the browser:${nl}`);
+    out(`  ${style.cyan}ssh -L ${port}:127.0.0.1:${port} ${host}${style.reset}${nl}${nl}`);
+    out(`2. Open, in that machine's browser:${nl}`);
+    out(`  ${style.cyan}${url}${style.reset}${nl}${nl}`);
+    out(`${style.dim}Waiting for sign-in on 127.0.0.1:${port}...${style.reset}${nl}`);
+  }
+
+  /**
    * The device code prompt.
    *
    * Given its own block with blank lines around it because the user has to

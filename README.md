@@ -169,6 +169,26 @@ user and this machine, so a copy of the file is useless elsewhere. An existing p
 read, and the plaintext file deleted. Set the variable for every `openp2s`
 command, including `auth login`: they all need to look in the same place.
 
+### Running unattended
+
+A service has nobody to answer a sign-in prompt. Sign in once, as the user the
+service runs as, then connect with `--non-interactive`:
+
+```bash
+openp2s auth login azurevpnconfig.xml --no-browser
+openp2s connect azurevpnconfig.xml --non-interactive
+```
+
+`--no-browser` opens nothing. It prints the sign-in URL and an `ssh -L` command
+that forwards the loopback port the reply will arrive on, so you can finish the
+sign-in in a browser on the machine you are connecting from.
+
+`--non-interactive` renews the cached session silently and never starts a
+sign-in. When it cannot, it exits with 6 if someone has to sign in again, and 3
+if the failure may pass on its own (no network, Entra unavailable) - so a
+supervisor can retry on 3 and stop on 6. In a systemd unit,
+`RestartPreventExitStatus=6` does that.
+
 ## Split DNS
 
 Azure P2S profiles may specify private DNS servers and search domains. OpenP2S

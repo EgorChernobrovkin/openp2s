@@ -49,6 +49,17 @@ export class AuthError extends OpenP2SError {
   }
 }
 
+/**
+ * Nobody is there to sign in, and only signing in would help.
+ *
+ * An AuthError, with its own exit code so a supervisor can tell "retry later"
+ * (3: the network, or Entra, was unavailable) from "retrying cannot work until
+ * a person signs in" (6) and stop restarting.
+ */
+export class SignInRequiredError extends AuthError {
+  override readonly exitCode: number = 6;
+}
+
 /** The OpenVPN subprocess failed to start, or exited before connecting. */
 export class TunnelError extends OpenP2SError {
   constructor(message: string, options: Omit<ErrorOptions, 'exitCode'> = {}) {

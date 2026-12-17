@@ -25,7 +25,7 @@ import type { InteractiveFlow } from '../../auth/entra.ts';
 import { cacheKeysForIdentity } from '../../auth/cache/identity.ts';
 import { groupTokenWarning } from '../../auth/groupToken.ts';
 import type { TokenCacheStore } from '../../auth/cache/store.ts';
-import { AuthError } from '../../errors.ts';
+import { AuthError, OpenP2SError } from '../../errors.ts';
 import {
   createAuthenticator,
   createCacheStore,
@@ -50,6 +50,8 @@ export interface AuthLoginOptions extends GlobalOptions {
   readonly scope?: string;
   /** Ignore any cached session and force an interactive sign-in. */
   readonly force?: boolean;
+  /** Print the browser sign-in URL for another machine instead of opening it. */
+  readonly noBrowser?: boolean;
 }
 
 export interface AuthClearOptions extends GlobalOptions {
@@ -185,6 +187,10 @@ export async function authLoginCommand(
   profilePath: string,
   options: AuthLoginOptions = {},
 ): Promise<number> {
+  if (options.noBrowser && options.authFlow === 'device-code') {
+    throw new OpenP2SError('--no-browser applies to the browser flow, not --auth device-code');
+  }
+
   const context = createContext(options);
   const { ui } = context;
 
