@@ -21,7 +21,7 @@ import { probeCommand } from './commands/probe.ts';
 import { statusCommand } from './commands/status.ts';
 import { Ui } from './ui.ts';
 
-const VERSION = '0.3.0';
+const VERSION = '0.3.1-agentbox.1';
 
 /** Options every command accepts. */
 interface RootOptions {
