@@ -86,10 +86,34 @@ is used, the temporary credentials file lives here too, mode 0600.
 .TP
 .I ~/.local/state/openp2s/cache/
 Persistent Entra token cache. The directory is mode 0700; the files in it are
-mode 0600.
+mode 0600. By default each session is a plaintext
+.I .msal.json
+file; with
+.B OPENP2S_TOKEN_STORE=systemd-creds
+it is a
+.I .cred
+file sealed by
+.BR systemd-creds (1).
 .TP
 .I /usr/lib/openp2s/openvpn
 The patched OpenVPN binary.
+.SH ENVIRONMENT
+.TP
+.B OPENP2S_TOKEN_STORE
+Where the Entra session is kept. Unset or empty, it is a plaintext file readable
+only by you. Set to
+.BR systemd-creds ,
+it is encrypted with
+.B systemd-creds \-\-user
+under a key bound to your user and this machine; how that key is protected,
+including whether a TPM is used, is up to
+.BR systemd-creds (1).
+The plaintext reaches
+.B systemd-creds
+on standard input and never touches the disk. A plaintext session found then
+is sealed the first time it is read and the plaintext file removed. Any other
+value is an error. Every command must see the same value, or they will not
+find each other's sessions.
 .SH AUTHENTICATION
 Profiles enabling group tokens also acquire a Microsoft Graph access token
 for the same account and tenant. Both are sent to the gateway in its TLV
@@ -209,4 +233,5 @@ returns 5 when teardown left something behind, and keeps the session record so
 the attempt can be repeated.
 .SH SEE ALSO
 .BR openvpn (8),
-.BR resolvectl (1)
+.BR resolvectl (1),
+.BR systemd-creds (1)

@@ -11,10 +11,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FileTokenCacheStore } from '../auth/cache/fileStore.ts';
 import type { TokenCacheStore } from '../auth/cache/store.ts';
+import { SystemdCredsTokenCacheStore } from '../auth/cache/systemdCredsStore.ts';
 import { openInBrowser } from '../auth/browser.ts';
 import type { InteractiveFlow } from '../auth/entra.ts';
 import { EntraAuthenticator } from '../auth/entra.ts';
-import { ProfileError } from '../errors.ts';
+import { OpenP2SError, ProfileError } from '../errors.ts';
 import { SystemdResolvedConfigurator } from '../network/systemdResolved.ts';
 import { AzureProfileParser } from '../profile/parser.ts';
 import type { AzureVpnProfile, EntraAuthConfig } from '../profile/types.ts';
@@ -80,10 +81,34 @@ export function createDnsConfigurator(context: CommandContext): SystemdResolvedC
   });
 }
 
-export function createCacheStore(context: CommandContext): TokenCacheStore {
+/**
+ * Selects the token cache backend. An environment variable rather than a flag,
+ * so login, status, clear and connect cannot disagree about where the session
+ * is - a service sets it once, in its unit.
+ */
+export const TOKEN_STORE_ENV = 'OPENP2S_TOKEN_STORE';
+
+export function createCacheStore(
+  context: CommandContext,
+  env: NodeJS.ProcessEnv = process.env,
+): TokenCacheStore {
+  const backend = env[TOKEN_STORE_ENV] ?? '';
+  // Checked before any directory is made: a typo must not quietly leave the
+  // refresh token in the plaintext store the setting was meant to avoid.
+  if (backend !== '' && backend !== 'systemd-creds') {
+    throw new OpenP2SError(
+      `${TOKEN_STORE_ENV} must be unset or "systemd-creds", got ${JSON.stringify(backend)}`,
+    );
+  }
+
   ensurePrivateDir(context.paths.stateDir);
   ensurePrivateDir(context.paths.cacheDir);
-  return new FileTokenCacheStore({ directory: context.paths.cacheDir });
+  return backend === 'systemd-creds'
+    ? new SystemdCredsTokenCacheStore({
+        directory: context.paths.cacheDir,
+        runner: context.runner,
+      })
+    : new FileTokenCacheStore({ directory: context.paths.cacheDir });
 }
 
 export interface AuthOverrides {

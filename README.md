@@ -154,6 +154,21 @@ openp2s auth clear azurevpnconfig.xml   # forget this profile's session
 openp2s auth clear --all                # forget every cached session
 ```
 
+### Keeping the session encrypted
+
+By default the cached session, which includes a refresh token, is a `0600`
+file under `~/.local/state/openp2s/cache/`. Anything running as you can read
+it. With
+
+```bash
+export OPENP2S_TOKEN_STORE=systemd-creds
+```
+
+it is encrypted with `systemd-creds --user` instead, under a key bound to your
+user and this machine, so a copy of the file is useless elsewhere. An existing plaintext session is sealed the first time it is
+read, and the plaintext file deleted. Set the variable for every `openp2s`
+command, including `auth login`: they all need to look in the same place.
+
 ## Split DNS
 
 Azure P2S profiles may specify private DNS servers and search domains. OpenP2S
